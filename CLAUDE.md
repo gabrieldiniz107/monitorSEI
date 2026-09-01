@@ -1010,3 +1010,38 @@ conta Gmail (`rodrigo.engo@gmail.com`) responder devagar sob volume alto de logi
 periódico simples pra flagrar container Docker órfão/zumbi (`docker ps` com uptime muito
 acima do esperado pra um serviço `restart: "no"`), pra não repetir os 5 semanas de
 108% CPU sem ninguém ver.
+
+### Incidente: token do Graph expirava no meio do coletivo (2026-09-01)
+
+O `coletivo --modo real` das 11:20 deu **ciência** no **Ofício 773 (16205521, 9 empresas,
+proc `53500.127230/2026-98`)** e, ao ir publicar a pasta, tomou
+`401 InvalidAuthenticationToken: Lifetime validation failed, the token is expired` →
+`TratativaIncompleta` (alerta crítico, documentos não publicados, checkpoint bloqueando
+retry).
+
+Causa: o token app-only vive ~1h e era obtido **uma vez**, na criação do cliente Graph. Uma
+execução do coletivo passa disso — a leitura dos ícones de Ações é documento a documento
+(ver `processo._aceites_lazy`) e um processo grande leva dezenas de minutos **por ofício**;
+o log daquele dia mostra 3 ofícios na mesma sessão, e o terceiro pegou o token já morto.
+
+**Fix:** `GraphSharePoint` guarda credenciais + validade. `_hdr` renova 5 min antes de
+expirar (`_token_vivo`) e `_req_drive` trata 401 como retry, reescrevendo o `Authorization`
+(os headers vêm montados do chamador). Cliente construído à mão (testes) não renova.
+
+**Dois bugs de navegação achados ao retomar o 773** — a retomada
+(`coletivo --modo completo --doc-id 16205521`) falhava de forma **reprodutível** com
+`Page.evaluate: Execution context was destroyed`:
+
+1. `aceites_no_dom` era o único `evaluate` sem proteção. Virou `_evaluate_estavel`
+   (retenta até 3x em erro de navegação), usado também por `_acoes_lazy_html` — ali engolir
+   a exceção significava "sem ícone de aceite" = **"ciência já dada"**, o falso-negativo
+   mais caro do módulo.
+2. **A causa real:** a página daquele processo tem **424 KB** e o
+   `Page.goto(wait_until="commit")` estoura os **60s com a navegação ainda em voo**. Como o
+   `goto` já era engolido de propósito, o código lia a página **antiga** e o primeiro
+   `evaluate` (o scroll do lazy-load) morria — e as 3 tentativas do `abrir_processo` só
+   repetiam a corrida, pagando outros 60s cada. Agora **`processo._esperar_pagina`** espera
+   o estado observável (a URL virou a do alvo **e** o documento responde), até 120s.
+
+⚠️ Diagnóstico feito com **um** login por rodada (o 2FA sai da caixa de uma pessoa real) —
+script único `diag773.py`, descartável, na VPS.
