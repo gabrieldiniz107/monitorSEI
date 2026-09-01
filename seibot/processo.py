@@ -161,6 +161,36 @@ def _scroll_lazy(page) -> None:
         altura = max(altura, page.evaluate("()=>document.body.scrollHeight") or 0)
 
 
+# quanto esperar a página do processo assentar depois do `goto` (ver `_esperar_pagina`)
+ESPERA_PAGINA_MS = 120_000
+
+
+def _esperar_pagina(page, url: str, timeout_ms: int = ESPERA_PAGINA_MS) -> bool:
+    """Espera a navegação para `url` terminar DE FATO, e não só o `goto` retornar.
+
+    ⚠️ Processo grande estoura o `goto`: no Ofício 773 (01/09/2026) a página tinha 424 KB e
+    o `Page.goto(wait_until="commit")` batia nos 60s de timeout **enquanto a navegação
+    seguia em voo**. Como o `goto` já era engolido, o código seguia lendo a página ANTIGA e
+    todo `evaluate` morria com "Execution context was destroyed" — de forma reprodutível, e
+    o retry do `abrir_processo` só repetia a corrida (mais três `goto` de 60s).
+
+    Aqui a espera é pelo estado observável: a URL virou a do alvo **e** o documento
+    responde. Só leitura — nada é clicado.
+    """
+    alvo = url.split("?")[0].rsplit("/", 1)[-1]
+    limite = time.time() + timeout_ms / 1000
+    while time.time() < limite:
+        try:
+            if alvo in page.url and page.evaluate("()=>document.readyState") in (
+                    "interactive", "complete"):
+                return True
+        except Exception as e:
+            if not _eh_erro_navegacao(e):
+                raise
+        page.wait_for_timeout(1000)
+    return False
+
+
 def abrir_processo(page, consulta_url: str, tentativas: int = 3) -> None:
     """Abre a página do processo (Disponibilização Parcial de Documentos) e carrega os
     ícones lazy rolando a página inteira.
@@ -180,6 +210,7 @@ def abrir_processo(page, consulta_url: str, tentativas: int = 3) -> None:
                 page.wait_for_load_state("domcontentloaded", timeout=15000)
             except Exception:
                 pass  # sem DOMContentLoaded seguimos assim mesmo: o settle-wait abaixo cobre
+            _esperar_pagina(page, url)
             page.wait_for_timeout(1500)
             _scroll_lazy(page)
             page.wait_for_timeout(2500)

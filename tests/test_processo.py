@@ -162,9 +162,11 @@ class _FakePage:
     def __init__(self, falhas=0, erro=_ERRO_NAV, altura=900):
         self.falhas, self.erro, self.altura = falhas, erro, altura
         self.gotos, self.scrolls = [], []
+        self.url = ""
 
     def goto(self, url, **kw):
         self.gotos.append(url)
+        self.url = url
 
     def wait_for_load_state(self, *a, **kw):
         pass
@@ -173,6 +175,8 @@ class _FakePage:
         pass
 
     def evaluate(self, expr, arg=None):
+        if "readyState" in expr:
+            return "complete"
         if self.falhas > 0:
             self.falhas -= 1
             raise RuntimeError(self.erro)
@@ -214,6 +218,8 @@ def test_scroll_acompanha_pagina_que_cresce_com_lazy_load():
 
     class _Cresce(_FakePage):
         def evaluate(self, expr, arg=None):
+            if "readyState" in expr:
+                return "complete"
             if "scrollTo" in expr:
                 self.scrolls.append(arg)
                 return None
@@ -228,6 +234,8 @@ def test_scroll_acompanha_pagina_que_cresce_com_lazy_load():
 def test_scroll_tem_teto_de_passos():
     class _Infinita(_FakePage):
         def evaluate(self, expr, arg=None):
+            if "readyState" in expr:
+                return "complete"
             if "scrollTo" in expr:
                 self.scrolls.append(arg)
                 return None
@@ -514,3 +522,35 @@ def test_evaluate_estavel_nao_retenta_erro_que_nao_e_navegacao():
 def test_aceites_no_dom_sobrevive_a_navegacao():
     page = _PaginaInstavel(falhas=1, retorno=[])
     assert processo.aceites_no_dom(page) == []
+
+
+class _PaginaLenta:
+    """Navegação em voo: a URL só troca depois de N leituras, e até lá o evaluate morre."""
+
+    def __init__(self, trocas: int, url_velha="…/lista.php", url_nova="…/consulta.php?x=1"):
+        self.restam, self.url = trocas, url_velha
+        self.url_nova, self.esperas = url_nova, 0
+
+    def evaluate(self, js):
+        if self.restam > 0:
+            raise RuntimeError("Execution context was destroyed, most likely because of a "
+                               "navigation")
+        return "complete"
+
+    def wait_for_timeout(self, ms):
+        self.esperas += 1
+        self.restam -= 1
+        if self.restam <= 0:
+            self.url = self.url_nova
+
+
+def test_esperar_pagina_aguarda_a_navegacao_terminar():
+    page = _PaginaLenta(trocas=3)
+    assert processo._esperar_pagina(page, "https://sei/consulta.php?a=1") is True
+    assert page.esperas == 3
+
+
+def test_esperar_pagina_desiste_no_timeout():
+    page = _PaginaLenta(trocas=10_000)
+    assert processo._esperar_pagina(page, "https://sei/consulta.php?a=1",
+                                    timeout_ms=0) is False
