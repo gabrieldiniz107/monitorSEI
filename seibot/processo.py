@@ -267,7 +267,7 @@ def _acoes_lazy_html(page) -> list[dict]:
     navegador faria — não confirma nada.
     """
     try:
-        itens = page.evaluate(_JS_ACEITES_LAZY) or []
+        itens = _evaluate_estavel(page, _JS_ACEITES_LAZY) or []
     except Exception:
         return []   # sem as ações do lazy seguimos com o que o DOM já mostrava
     return itens
@@ -301,13 +301,35 @@ def _resposta_lazy(page) -> Optional[str]:
     return None
 
 
+def _evaluate_estavel(page, js, tentativas: int = 3):
+    """`page.evaluate` que sobrevive a uma navegação da página no meio da leitura.
+
+    ⚠️ A página do processo às vezes navega sozinha logo depois de o `abrir_processo`
+    devolver (recarga do SEI), e aí o `evaluate` morre com "Execution context was
+    destroyed". Foi o que travou a retomada do Ofício 773 (01/09/2026): o erro subia de
+    `aceites_no_dom` e derrubava a tratativa inteira — de forma **reprodutível**, não
+    esporádica. Ler de novo é seguro: nenhum destes scripts clica em nada.
+    """
+    for tentativa in range(1, tentativas + 1):
+        try:
+            return page.evaluate(js)
+        except Exception as e:
+            if tentativa >= tentativas or not _eh_erro_navegacao(e):
+                raise
+            try:
+                page.wait_for_load_state("domcontentloaded", timeout=15000)
+            except Exception:
+                pass
+            page.wait_for_timeout(2000)
+
+
 def aceites_no_dom(page) -> list[dict]:
     """Só o que já está renderizado no DOM — **não** dispara o endpoint das Ações.
 
     Leitura barata, para conferir se sobrou ícone depois da ciência. Não serve para decidir
     "há aceite?" (o lazy pode não ter carregado ainda) — para isso use `urls_aceite`.
     """
-    return page.evaluate(_JS_ACEITES_DOM) or []
+    return _evaluate_estavel(page, _JS_ACEITES_DOM) or []
 
 
 def urls_aceite(page) -> list[dict]:

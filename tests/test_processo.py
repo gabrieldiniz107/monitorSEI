@@ -1,6 +1,7 @@
 """Testes dos parsers puros do Increment 3 (anexos + prazo)."""
 import pytest
 
+from seibot import processo
 from seibot.processo import (Prazo, anexos_da_intimacao, eh_pdf, extrair_anexos,
                              extrair_texto_oficio, parse_prazo)
 
@@ -459,3 +460,57 @@ def test_anexos_do_coletivo_saem_so_do_texto_do_oficio():
     docs = ["16075316", "16075317", "16075319", "16075320"]
     assert sorted(anexos_da_intimacao(protos, "16075320", docs)) == \
         ["16075316", "16075317", "16075319"]
+
+
+# --- leitura estável do DOM (Ofício 773, 01/09/2026) ---------------------------------
+class _PaginaInstavel:
+    """Estoura "Execution context was destroyed" nas N primeiras leituras."""
+
+    def __init__(self, falhas: int, retorno=None):
+        self.falhas, self.retorno, self.chamadas = falhas, retorno or [], 0
+        self.esperou = 0
+
+    def evaluate(self, js):
+        self.chamadas += 1
+        if self.chamadas <= self.falhas:
+            raise RuntimeError("Page.evaluate: Execution context was destroyed, "
+                               "most likely because of a navigation")
+        return self.retorno
+
+    def wait_for_load_state(self, *a, **k):
+        pass
+
+    def wait_for_timeout(self, ms):
+        self.esperou += ms
+
+
+def test_evaluate_estavel_retenta_apos_navegacao():
+    page = _PaginaInstavel(falhas=2, retorno=[{"url": "x", "num": "1", "principal": True}])
+    assert processo._evaluate_estavel(page, "js") == [
+        {"url": "x", "num": "1", "principal": True}]
+    assert page.chamadas == 3
+
+
+def test_evaluate_estavel_desiste_e_propaga():
+    page = _PaginaInstavel(falhas=9)
+    with pytest.raises(RuntimeError):
+        processo._evaluate_estavel(page, "js", tentativas=3)
+    assert page.chamadas == 3
+
+
+def test_evaluate_estavel_nao_retenta_erro_que_nao_e_navegacao():
+    class _Quebrada:
+        chamadas = 0
+
+        def evaluate(self, js):
+            _Quebrada.chamadas += 1
+            raise RuntimeError("Timeout 30000ms exceeded")
+
+    with pytest.raises(RuntimeError, match="Timeout"):
+        processo._evaluate_estavel(_Quebrada(), "js")
+    assert _Quebrada.chamadas == 1
+
+
+def test_aceites_no_dom_sobrevive_a_navegacao():
+    page = _PaginaInstavel(falhas=1, retorno=[])
+    assert processo.aceites_no_dom(page) == []
