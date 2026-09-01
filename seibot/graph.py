@@ -50,9 +50,28 @@ class GraphSharePoint:
     token: str
     site_id: str
     _http: httpx.Client = field(repr=False)
+    # credenciais guardadas para RENOVAR o token — ver `_token_vivo`. Vazio = sem renovação
+    # (é o caso dos testes, que montam o cliente à mão).
+    _cred: tuple = field(default=(), repr=False)
+    _expira_em: float = field(default=0.0, repr=False)
+
+    def _token_vivo(self) -> str:
+        """Token válido, renovado antes de expirar.
+
+        ⚠️ O token app-only vive ~1h e **uma execução pode passar disso**: o coletivo lê os
+        ícones de Ações documento a documento (ver `processo._aceites_lazy`) e num processo
+        grande leva dezenas de minutos por ofício. Em 01/09/2026 o ofício 773 deu ciência e
+        só então foi publicar — o token já tinha expirado (401 `Lifetime validation
+        failed`). Falha depois da ciência é `TratativaIncompleta`, que exige tratativa
+        manual: renovar aqui é a diferença entre um retry invisível e um incidente.
+        """
+        if self._cred and time.time() >= self._expira_em - 300:
+            self.token, expira = _obter_token_exp(*self._cred, self._http)
+            self._expira_em = time.time() + expira
+        return self.token
 
     def _hdr(self, extra: dict | None = None) -> dict:
-        h = {"Authorization": f"Bearer {self.token}", "Accept": "application/json"}
+        h = {"Authorization": f"Bearer {self._token_vivo()}", "Accept": "application/json"}
         if extra:
             h.update(extra)
         return h
@@ -123,6 +142,14 @@ class GraphSharePoint:
             else:
                 if r.status_code == 404 and ok_404:
                     return None
+                if r.status_code == 401 and self._cred and tentativa < _MAX_TENTATIVAS:
+                    # os headers vieram prontos do chamador, com o token velho: força a
+                    # renovação e reescreve a autorização antes de retentar.
+                    self._expira_em = 0.0
+                    kw.setdefault("headers", {})["Authorization"] = (
+                        f"Bearer {self._token_vivo()}")
+                    ultimo_erro = GraphError(f"{metodo} {url} -> 401 (token expirado)")
+                    continue
                 if r.status_code < 400:
                     return r.json() if r.content else {}
                 if r.status_code not in _RETRY_STATUS:
@@ -223,7 +250,9 @@ class GraphSharePoint:
         return data.get("value", [])
 
 
-def obter_token(tenant: str, client_id: str, secret: str, http: httpx.Client) -> str:
+def _obter_token_exp(tenant: str, client_id: str, secret: str,
+                     http: httpx.Client) -> tuple[str, int]:
+    """Token app-only + validade em segundos (`expires_in`, tipicamente 3599)."""
     r = http.post(
         f"{AUTHORITY}/{tenant}/oauth2/v2.0/token",
         data={
@@ -235,7 +264,12 @@ def obter_token(tenant: str, client_id: str, secret: str, http: httpx.Client) ->
     )
     if r.status_code >= 400:
         raise GraphError(f"token -> {r.status_code}: {r.text[:500]}")
-    return r.json()["access_token"]
+    dados = r.json()
+    return dados["access_token"], int(dados.get("expires_in", 3600))
+
+
+def obter_token(tenant: str, client_id: str, secret: str, http: httpx.Client) -> str:
+    return _obter_token_exp(tenant, client_id, secret, http)[0]
 
 
 def _resolver_site_id(token: str, http: httpx.Client) -> str:
@@ -257,6 +291,8 @@ def cliente(timeout: float = 30.0) -> GraphSharePoint:
     if faltando:
         raise GraphError(f"Faltam variáveis no .env: {', '.join(faltando)}")
     http = httpx.Client(timeout=timeout)
-    token = obter_token(tenant, client_id, secret, http)
+    token, expira = _obter_token_exp(tenant, client_id, secret, http)
     site_id = _resolver_site_id(token, http)
-    return GraphSharePoint(token=token, site_id=site_id, _http=http)
+    return GraphSharePoint(token=token, site_id=site_id, _http=http,
+                           _cred=(tenant, client_id, secret),
+                           _expira_em=time.time() + expira)
