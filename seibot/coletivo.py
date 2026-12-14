@@ -288,10 +288,10 @@ def _apos_ciencia(sess, cfg, grupo: Grupo, clientes, store, g_graph, *,
         p = protos.get(num)
         if not p:
             continue
-        # baixar_como_pdf, não baixar cru: documentos gerados no SEI vêm em HTML e, salvos
-        # como .pdf, não abrem (incidente da SITELBRA).
-        anexos.append((biblioteca.nome_anexo(ordem, num, p["tipo"]),
-                       processo.baixar_como_pdf(page, ctx, p["url"])))
+        # baixar_anexo: HTML do SEI vira PDF (incidente SITELBRA), PDF passa cru e planilha
+        # vai no formato original (incidente das planilhas, 14/12/2026).
+        conteudo, ext = processo.baixar_anexo(page, ctx, p["url"])
+        anexos.append((biblioteca.nome_anexo(ordem, num, p["tipo"], ext), conteudo))
         descr.append(f"{p['tipo']} (SEI nº {num})")
 
     of_pdf = of_bytes if processo.eh_pdf(of_bytes) else processo.oficio_pdf(page, of["url"])

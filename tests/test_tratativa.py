@@ -270,6 +270,8 @@ def test_docs_da_intimacao_capturados_antes_da_ciencia_filtram_os_anexos(monkeyp
     monkeypatch.setattr(processo_mod, "oficio_pdf", lambda page, url: b"%PDF-fake")
     monkeypatch.setattr(processo_mod, "baixar",
                         lambda ctx, url: baixados.append(url) or b"<html>oficio</html>")
+    monkeypatch.setattr(processo_mod, "baixar_anexo",
+                        lambda page, ctx, url: baixados.append(url) or (b"%PDF-anexo", ".pdf"))
     monkeypatch.setattr("seibot.resumo.resumir", lambda *a, **k: "resumo")
 
     enviados = {}

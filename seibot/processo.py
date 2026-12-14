@@ -31,6 +31,7 @@ preenchemos nem enviamos.
 from __future__ import annotations
 
 import html as _html
+import os
 import re
 import time
 from dataclasses import dataclass
@@ -447,7 +448,12 @@ def mapa_protocolos(page) -> dict:
 
 
 def baixar(context, url: str, tentativas: int = 3) -> bytes:
-    """Baixa o conteúdo bruto de um documento (PDF de anexo, ou HTML do ofício).
+    """Baixa o conteúdo bruto de um documento (PDF de anexo, ou HTML do ofício)."""
+    return _baixar_com_headers(context, url, tentativas)[0]
+
+
+def _baixar_com_headers(context, url: str, tentativas: int = 3) -> tuple[bytes, dict]:
+    """Bytes + headers da resposta (minúsculos).
 
     Timeout generoso + retry: o `documento_consulta_externa.php` do SEI passa dos 30s
     padrão do Playwright em documento grande (visto em 07/08/2026 no Ofício 693). Baixar é
@@ -459,7 +465,8 @@ def baixar(context, url: str, tentativas: int = 3) -> bytes:
             r = context.request.get(_abs(url), timeout=120000)
             if r.status >= 400:
                 raise RuntimeError(f"download {url} -> HTTP {r.status}")
-            return r.body()
+            hdrs = getattr(r, "headers", None) or {}
+            return r.body(), {str(k).lower(): str(v) for k, v in dict(hdrs).items()}
         except Exception as e:
             ultimo = e
             if tentativa < tentativas:
@@ -475,7 +482,20 @@ def oficio_pdf(page, oficio_url: str) -> bytes:
     except Exception:
         pass
     page.wait_for_timeout(2000)
+    # ⚠️ Trava (incidente 14/12/2026): se o link dispara DOWNLOAD (planilha, .docx…), o
+    # `goto` falha, o erro acima é engolido e o navegador CONTINUA no documento anterior —
+    # o `page.pdf()` imprimia esse documento com o nome do outro (planilhas da Castello
+    # saíram como cópias do Despacho Decisório 108). Só imprime se a página é a pedida.
+    pedido, atual = _id_documento(oficio_url), _id_documento(getattr(page, "url", "") or "")
+    if pedido and atual != pedido:
+        raise RuntimeError(f"página não abriu o documento {pedido} (está em {atual or '?'}) — "
+                           "recusando imprimir outro documento no lugar")
     return page.pdf(format="A4", print_background=True)
+
+
+def _id_documento(url: str) -> str:
+    m = re.search(r"[?&]id_documento=(\d+)", url or "")
+    return m.group(1) if m else ""
 
 
 _PDF_MAGIC = b"%PDF"
@@ -514,24 +534,68 @@ def extrair_texto_oficio(bruto: bytes, *, pdf_extractor=_pdf_para_texto) -> str:
     return bruto.decode("iso-8859-1", errors="replace")
 
 
-def baixar_como_pdf(page, context, url: str) -> bytes:
-    """Baixa um documento da intimação e devolve SEMPRE um PDF abrível.
+def baixar_anexo(page, context, url: str) -> tuple[bytes, str]:
+    """Baixa um documento da intimação num formato que ABRE. Devolve `(bytes, extensão)`.
 
-    ⚠️ Bug corrigido em 2026-07-22 (rascunho da SITELBRA, proc 53500.064050/2024-26): os
-    anexos eram baixados crus (`baixar`) e salvos com extensão `.pdf`. Mas documentos
-    **gerados no SEI** (Ofício, Despacho Decisório, Informe, Nota Técnica…) NÃO são PDF —
-    `documento_consulta_externa.php` os serve como **HTML** (por isso o ofício tem o
-    `oficio_pdf` dedicado, e por isso `_tratar_apos_ciencia` decodifica o ofício como
-    ISO-8859-1 para o resumo). Salvar esse HTML como `.pdf` gera um arquivo que **não abre**.
-    Só documentos **externos** (upload — ex.: Extrato de Lançamentos) já vêm em PDF.
-
-    Detecta pelo magic number: se já é PDF, devolve os bytes crus; senão (HTML gerado no
-    SEI) renderiza a página via Chromium (`page.pdf`, só headless), igual ao ofício.
+    - PDF de verdade (upload externo, ex. Extrato de Lançamentos) → bytes crus, `.pdf`.
+    - HTML gerado no SEI (Ofício, Despacho, Informe…) → renderizado via Chromium, `.pdf`
+      (incidente SITELBRA, 22/07/2026: HTML salvo como .pdf não abria).
+    - Qualquer outro arquivo (planilha .xlsx/.ods/.csv, .docx, .zip…) → bytes crus com a
+      extensão real. ⚠️ Antes (até 14/12/2026) tudo que não era PDF ia para o `page.pdf()`;
+      como o link de uma planilha dispara download, o navegador ficava no documento anterior
+      e o bot imprimia o Despacho no lugar da planilha.
     """
-    bruto = baixar(context, url)
+    bruto, hdrs = _baixar_com_headers(context, url)
     if eh_pdf(bruto):
-        return bruto
-    return oficio_pdf(page, url)
+        return bruto, ".pdf"
+    if eh_html(bruto, hdrs.get("content-type", "")):
+        return oficio_pdf(page, url), ".pdf"
+    return bruto, extensao_de(bruto, hdrs)
+
+
+def eh_html(bruto: bytes, content_type: str = "") -> bool:
+    if "html" in (content_type or "").lower():
+        return True
+    inicio = bruto[:512].lstrip(b"\xef\xbb\xbf \t\r\n").lower()
+    return inicio.startswith((b"<!doctype html", b"<html", b"<head", b"<body", b"<meta"))
+
+
+_EXT_POR_MIME = {
+    "spreadsheetml": ".xlsx", "wordprocessingml": ".docx", "presentationml": ".pptx",
+    "vnd.ms-excel": ".xls", "msword": ".doc", "opendocument.spreadsheet": ".ods",
+    "opendocument.text": ".odt", "text/csv": ".csv", "application/zip": ".zip",
+    "image/png": ".png", "image/jpeg": ".jpg", "text/plain": ".txt",
+}
+
+
+def extensao_de(bruto: bytes, headers: dict) -> str:
+    """Extensão real do arquivo: nome do Content-Disposition > Content-Type > assinatura."""
+    from urllib.parse import unquote
+    cd = headers.get("content-disposition", "")
+    m = (re.search(r"filename\*\s*=\s*[^']*''([^;]+)", cd, re.I)
+         or re.search(r'filename\s*=\s*"?([^";]+)"?', cd, re.I))
+    if m:
+        ext = os.path.splitext(unquote(m.group(1)).strip())[1].lower()
+        if re.fullmatch(r"\.[a-z0-9]{1,5}", ext):
+            return ext
+    ct = headers.get("content-type", "").lower()
+    for chave, ext in _EXT_POR_MIME.items():
+        if chave in ct:
+            return ext
+    if bruto[:4] == b"PK\x03\x04":
+        amostra = bruto[:4096]
+        if b"mimetypeapplication/vnd.oasis.opendocument.spreadsheet" in amostra:
+            return ".ods"
+        if b"mimetypeapplication/vnd.oasis.opendocument.text" in amostra:
+            return ".odt"
+        if b"xl/" in bruto:
+            return ".xlsx"
+        if b"word/" in bruto:
+            return ".docx"
+        return ".zip"
+    if bruto[:4] == b"\xd0\xcf\x11\xe0":
+        return ".xls"
+    return ".bin"
 
 
 def url_peticionar_resposta(page) -> Optional[str]:

@@ -79,6 +79,7 @@ def nome_oficio(oficio_desc: str, doc_id: str) -> str:
     return _limpo(f"0-{oficio_desc} ({doc_id})") + ".pdf"
 
 
-def nome_anexo(ordem: int, num: str, tipo: str) -> str:
-    """Mesma convenção do ZIP do SEI já usada na Fase 4, deslocada para depois do ofício."""
-    return _limpo(f"{ordem}-{num}_{tipo or 'Anexo'}") + ".pdf"
+def nome_anexo(ordem: int, num: str, tipo: str, ext: str = ".pdf") -> str:
+    """Mesma convenção do ZIP do SEI já usada na Fase 4, deslocada para depois do ofício.
+    `ext` é a extensão real (planilha não é .pdf — ver processo.baixar_anexo)."""
+    return _limpo(f"{ordem}-{num}_{tipo or 'Anexo'}") + ext

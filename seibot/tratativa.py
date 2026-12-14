@@ -9,6 +9,7 @@ executor da tratativa, atrás de comando/flag separado — nunca no `run` de pro
 """
 from __future__ import annotations
 
+import os
 import re
 from typing import Optional
 
@@ -37,9 +38,9 @@ class TratativaIncompleta(RuntimeError):
         self.processo, self.empresa, self.prazo = processo, empresa, prazo
 
 
-def _nome_arquivo(base: str, num: str) -> str:
+def _nome_arquivo(base: str, num: str, ext: str = ".pdf") -> str:
     s = re.sub(r"[^\w]+", "_", f"{base}_{num}", flags=re.U).strip("_")
-    return (s or f"doc_{num}") + ".pdf"
+    return (s or f"doc_{num}") + ext
 
 
 def _msg_tratativa_html(grupo: Grupo, intim: Intimacao, prazo, emails, n_anexos, criou,
@@ -129,9 +130,10 @@ def _guardar_arquivos_best_effort(cfg, grupo: Grupo, of_pdf: bytes, anexos_nums:
         for ordem, num in enumerate(anexos_nums, start=1):
             p = protos.get(num) or {}
             # `anexos` já traz os bytes baixados, na mesma ordem de `anexos_nums`
-            conteudo = anexos[ordem - 1][1] if ordem - 1 < len(anexos) else None
+            nome_rasc, conteudo = anexos[ordem - 1] if ordem - 1 < len(anexos) else ("", None)
             if conteudo:
-                arquivos.append((dossie.nome_anexo(ordem, num, p.get("tipo", "")), conteudo))
+                ext = os.path.splitext(nome_rasc)[1] or ".pdf"
+                arquivos.append((dossie.nome_anexo(ordem, num, p.get("tipo", ""), ext), conteudo))
         n = dossie.guardar(cfg.seen_db_path, grupo.doc_id, arquivos, log=log)
         log(f"   ✓ {n} arquivo(s) guardados para a pasta da minuta de dilação")
     except Exception as e:  # noqa: BLE001 — insumo de uma peça futura, nunca crítico
@@ -268,10 +270,10 @@ def _tratar_apos_ciencia(sess, cfg, grupo: Grupo, intim: Intimacao,
     for num in anexos_nums:
         p = protos.get(num)
         if p:
-            # baixar_como_pdf (não baixar cru): documentos gerados no SEI (Despacho, Informe…)
-            # vêm em HTML — salvá-los como .pdf gera arquivo que não abre. Ver processo.py.
-            anexos.append((_nome_arquivo(p["tipo"], num),
-                           processo.baixar_como_pdf(page, ctx, p["url"])))
+            # baixar_anexo: HTML do SEI vira PDF, PDF passa cru e planilha/.docx vão no
+            # formato original (com a extensão real). Ver processo.baixar_anexo.
+            conteudo, ext = processo.baixar_anexo(page, ctx, p["url"])
+            anexos.append((_nome_arquivo(p["tipo"], num, ext), conteudo))
             descr_anexos.append(f"{p['tipo']} (SEI nº {num})")
 
     # se o ofício já é PDF, anexa os bytes crus; se é HTML gerado no SEI, renderiza via Chromium.

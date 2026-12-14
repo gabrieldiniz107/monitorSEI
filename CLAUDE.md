@@ -1073,3 +1073,25 @@ falharia depois da ciência, e o card (criado depois do rascunho) não nasceria.
 
 ⚠️ Rascunhos de 13/10–14/12 não recuperados ainda. Os bytes de ofício+anexos estão em
 `state/dossies/<doc_id>/` e o texto do ofício em `tratadas.oficio_texto` na VPS.
+
+### Planilha saía como CÓPIA do Despacho (correção 2026-12-14)
+
+`processo.baixar_como_pdf` mandava ao `page.pdf()` tudo que não fosse `%PDF`. Planilha
+(`.xlsx`) não é HTML: o link dispara **download**, o `page.goto` falha, o `oficio_pdf`
+engolia o erro e imprimia **a página em que o navegador ficou** (o documento anterior, em
+geral o Despacho Decisório) com o nome da planilha. Achado em 3 dossiês individuais (5
+anexos); um deles foi tratado em 09/2026, antes da queda do Power Automate — o rascunho
+desse provavelmente foi enviado ao cliente com o Despacho no lugar da planilha.
+
+**Fix:** `processo.baixar_anexo(page, ctx, url) -> (bytes, ext)` substitui `baixar_como_pdf`:
+PDF passa cru, HTML (Content-Type ou assinatura) é renderizado, qualquer outro arquivo vai no
+formato original com a extensão real (`extensao_de`: Content-Disposition > Content-Type >
+assinatura). Validado ao vivo: o SEI serve as planilhas com
+`content-type: …spreadsheetml.sheet` e `filename="….xlsx"`. **Trava:** `oficio_pdf` agora
+**levanta** se o `id_documento` da página não for o pedido — nunca mais imprime outro
+documento em silêncio. Nomes de arquivo (`_nome_arquivo`, `dossie.nome_anexo`,
+`biblioteca.nome_anexo`) ganharam `ext`; upload na biblioteca usa o mime pelo nome.
+Os dossiês afetados foram corrigidos à mão com os `.xlsx` rebaixados. **345 testes.**
+
+`recriar_rascunhos.py` (raiz) recriou os 29 rascunhos perdidos de 13/10–14/12 a partir dos
+dossiês; registro em `state/rascunhos_recriados.json` (idempotente).

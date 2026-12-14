@@ -247,37 +247,44 @@ def test_scroll_tem_teto_de_passos():
     assert len(page.scrolls) == _p._MAX_PASSOS_SCROLL
 
 
-# --- baixar_como_pdf: HTML gerado no SEI vira PDF; PDF externo passa cru -------------
-# Regressão do rascunho da SITELBRA (proc 53500.064050/2024-26, 2026-07-22): o Despacho
-# Decisório e o Informe 17 (documentos gerados no SEI = HTML) foram salvos como .pdf e
-# NÃO abriam. Só o Extrato de Lançamentos (upload = PDF de verdade) abria.
+# --- baixar_anexo: HTML do SEI vira PDF; PDF passa cru; planilha vai no formato original --
+# Regressões: SITELBRA (proc 53500.064050/2024-26, 2026-07-22) — Despacho/Informe (HTML)
+# salvos como .pdf NÃO abriam; e Castello (Ofício 267, 2026-12-14) — 3 planilhas saíram
+# como CÓPIAS do Despacho Decisório 108: o link da planilha dispara download, o `goto`
+# falhava em silêncio e o `page.pdf()` imprimia a página anterior.
 class _FakeResp:
-    def __init__(self, body):
-        self._body, self.status = body, 200
+    def __init__(self, body, headers=None):
+        self._body, self.status, self.headers = body, 200, headers or {}
 
     def body(self):
         return self._body
 
 
 class _FakeReq:
-    def __init__(self, body):
-        self._body = body
+    def __init__(self, body, headers=None):
+        self._body, self._headers = body, headers
 
     def get(self, url, **kw):
-        return _FakeResp(self._body)
+        return _FakeResp(self._body, self._headers)
 
 
 class _FakeContext:
-    def __init__(self, body):
-        self.request = _FakeReq(body)
+    def __init__(self, body, headers=None):
+        self.request = _FakeReq(body, headers)
 
 
 class _FakePagePdf:
-    def __init__(self):
-        self.pdf_gotos = []
+    """`goto` leva a página ao URL pedido, exceto quando `download=True` (aí falha e a página
+    fica onde estava — o comportamento real do Chromium num link de planilha)."""
+
+    def __init__(self, url_inicial="", download=False):
+        self.pdf_gotos, self.url, self._download = [], url_inicial, download
 
     def goto(self, url, **kw):
         self.pdf_gotos.append(url)
+        if self._download:
+            raise RuntimeError("Download is starting")
+        self.url = url
 
     def wait_for_timeout(self, ms):
         pass
@@ -286,22 +293,56 @@ class _FakePagePdf:
         return b"%PDF-1.7 renderizado"
 
 
-def test_baixar_como_pdf_pdf_externo_passa_cru():
+DOC = "/sei/documento_consulta_externa.php?id_acesso_externo=1&id_documento={}&infra_hash=x"
+
+
+def test_baixar_anexo_pdf_externo_passa_cru():
     """Extrato de Lançamentos (upload) já é PDF → devolve os bytes crus, sem renderizar."""
     page = _FakePagePdf()
     ctx = _FakeContext(b"%PDF-1.5 conteudo real do extrato")
-    out = _p.baixar_como_pdf(page, ctx, "/doc?id=15996728")
-    assert out == b"%PDF-1.5 conteudo real do extrato"
+    assert _p.baixar_anexo(page, ctx, DOC.format(15996728)) == (
+        b"%PDF-1.5 conteudo real do extrato", ".pdf")
     assert page.pdf_gotos == []          # não renderizou
 
 
-def test_baixar_como_pdf_html_gerado_no_sei_e_renderizado():
+def test_baixar_anexo_html_gerado_no_sei_e_renderizado():
     """Despacho/Informe (gerados no SEI) vêm em HTML → renderiza via page.pdf()."""
     page = _FakePagePdf()
-    ctx = _FakeContext(b"<html><body>Despacho Decisorio 14/2025</body></html>")
-    out = _p.baixar_como_pdf(page, ctx, "/doc?id=13227283")
-    assert out == b"%PDF-1.7 renderizado"    # virou PDF de verdade
-    assert page.pdf_gotos                     # navegou para renderizar
+    ctx = _FakeContext(b"<html><body>Despacho Decisorio 14/2025</body></html>",
+                       {"Content-Type": "text/html; charset=iso-8859-1"})
+    assert _p.baixar_anexo(page, ctx, DOC.format(13227283)) == (b"%PDF-1.7 renderizado", ".pdf")
+    assert page.pdf_gotos
+
+
+def test_baixar_anexo_planilha_vai_no_formato_original_sem_renderizar():
+    """Regressão Castello: planilha NÃO pode passar pelo page.pdf()."""
+    xlsx = b"PK\x03\x04" + b"\x00" * 30 + b"xl/workbook.xml"
+    page = _FakePagePdf(url_inicial=DOC.format(16703646), download=True)  # no Despacho
+    ctx = _FakeContext(xlsx, {"Content-Type": "application/octet-stream",
+                              "Content-Disposition": 'attachment; filename="Planilha Acessos.xlsx"'})
+    assert _p.baixar_anexo(page, ctx, DOC.format(16703690)) == (xlsx, ".xlsx")
+    assert page.pdf_gotos == []
+
+
+def test_oficio_pdf_recusa_imprimir_outro_documento():
+    """Se a navegação não chegou ao documento pedido, NUNCA imprime a página que ficou."""
+    page = _FakePagePdf(url_inicial=DOC.format(16703646), download=True)
+    with pytest.raises(RuntimeError, match="16703690"):
+        _p.oficio_pdf(page, DOC.format(16703690))
+
+
+@pytest.mark.parametrize("bruto,headers,ext", [
+    (b"x", {"content-disposition": "attachment; filename=\"Planilha.ods\""}, ".ods"),
+    (b"x", {"content-disposition": "attachment; filename*=UTF-8''Esta%C3%A7%C3%B5es.xlsx"}, ".xlsx"),
+    (b"x", {"content-type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}, ".xlsx"),
+    (b"a;b\n1;2", {"content-type": "text/csv"}, ".csv"),
+    (b"PK\x03\x04mimetypeapplication/vnd.oasis.opendocument.spreadsheet", {}, ".ods"),
+    (b"PK\x03\x04....word/document.xml", {}, ".docx"),
+    (b"\xd0\xcf\x11\xe0resto", {}, ".xls"),
+    (b"???", {}, ".bin"),
+])
+def test_extensao_de(bruto, headers, ext):
+    assert _p.extensao_de(bruto, headers) == ext
 
 
 # ---------------------------------------------------------------------------

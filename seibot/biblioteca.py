@@ -62,9 +62,15 @@ def nome_oficio(grupo: Grupo) -> str:
     return f"{nome_pasta(grupo)}.pdf"
 
 
-def nome_anexo(ordem: int, num: str, tipo: str) -> str:
-    """`[1]-15944017_Planilha.pdf` — a convenção do ZIP do SEI, que é a usada à mão."""
-    return _limpo(f"[{ordem}]-{num}_{tipo or 'Anexo'}") + ".pdf"
+def _mime(nome: str) -> str:
+    import mimetypes
+    return mimetypes.guess_type(nome)[0] or "application/octet-stream"
+
+
+def nome_anexo(ordem: int, num: str, tipo: str, ext: str = ".pdf") -> str:
+    """`[1]-15944017_Planilha.pdf` — a convenção do ZIP do SEI, que é a usada à mão.
+    `ext` é a extensão real (planilha não é .pdf — ver processo.baixar_anexo)."""
+    return _limpo(f"[{ordem}]-{num}_{tipo or 'Anexo'}") + ext
 
 
 def caminho_pasta(grupo: Grupo) -> str:
@@ -83,7 +89,7 @@ def publicar(g, grupo: Grupo, oficio_pdf: bytes,
 
     g.upload_arquivo(DRIVE_DOCUMENTOS, f"{base}/{nome_oficio(grupo)}", oficio_pdf, PDF_MIME)
     for nome, conteudo in (anexos or []):
-        g.upload_arquivo(DRIVE_DOCUMENTOS, f"{base}/{nome}", conteudo, PDF_MIME)
+        g.upload_arquivo(DRIVE_DOCUMENTOS, f"{base}/{nome}", conteudo, _mime(nome))
 
     log(f"   ✓ publicado em '{base}' ({1 + len(anexos or [])} arquivo(s))")
     return pasta.get("webUrl", "")
@@ -132,7 +138,7 @@ def publicar_minuta(g, oficio_desc: str, doc_id: str, arquivo: str, docx: bytes,
     for nome, conteudo in (extras or []):
         try:
             g.upload_arquivo(DRIVE_GESTAO_INTEGRADA, f"{base}/{_limpo(nome)}", conteudo,
-                             PDF_MIME)
+                             _mime(nome))
             subidos += 1
         except Exception as e:  # noqa: BLE001 — a minuta já está publicada; ver docstring
             log(f"   ⚠️ anexo '{nome}' não subiu ({e}) — a minuta está publicada")
