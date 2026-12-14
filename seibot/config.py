@@ -63,7 +63,12 @@ class Config:
     openai_api_key: str = os.getenv("OPENAI_API_KEY", "").strip()
     openai_model: str = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip()
 
-    # Power Automate — criação de rascunho na caixa do Jurídico (Fase 2, Increment 4)
+    # Rascunho de e-mail na caixa do Jurídico (Fase 2). Desde 14/12/2026 o padrão é o Graph
+    # app-only ("graph": app "SCM VISTORIAS" com Mail.ReadWrite de APLICAÇÃO, restrito à caixa).
+    # "powerautomate" mantém o fluxo antigo só como retorno de emergência — ele responde 202
+    # antes de agir, então falhas dele NÃO chegam ao bot (foi o incidente de 02/10–14/12).
+    rascunho_via: str = os.getenv("RASCUNHO_VIA", "graph").strip().lower()
+    rascunho_caixa: str = os.getenv("RASCUNHO_CAIXA", "juridico@scmengenharia.com.br").strip()
     powerautomate_rascunho_url: str = os.getenv("POWERAUTOMATE_RASCUNHO_URL", "").strip()
 
     # --- Erros: DM no Teams do responsável técnico (Graph delegado, igual às vistorias) ---

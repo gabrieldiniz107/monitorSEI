@@ -8,6 +8,7 @@ de `os.environ`. Requer a permissão de APLICAÇÃO Sites.ReadWrite.All (admin c
 ⚠️ Este módulo NÃO carrega `.env` — o chamador deve carregar antes de `cliente()`.
 """
 from __future__ import annotations
+import base64
 import os
 import time
 from dataclasses import dataclass, field
@@ -209,6 +210,68 @@ class GraphSharePoint:
                "?@microsoft.graph.conflictBehavior=replace")
         return self._req_drive("PUT", url, content=conteudo,
                                headers=self._hdr({"Content-Type": mime}))
+
+    # ------------------------------------------------------------------
+    # Outlook — rascunho na caixa do Jurídico (Fase 2)
+    # ------------------------------------------------------------------
+    def criar_rascunho(self, caixa: str, mensagem: dict) -> dict:
+        """Cria um RASCUNHO em `caixa` (ex. juridico@…) e devolve `{"id", "webLink"}`.
+
+        Substitui o fluxo do Power Automate (incidente de 14/12/2026): a conexão dele era
+        um login delegado do juridico@, revogado em 02/10 — e como o gatilho HTTP responde
+        202 antes de agir, o bot registrou "rascunho criado" por 2 meses sem nenhum ter
+        nascido. Aqui é app-only (permissão de APLICAÇÃO `Mail.ReadWrite`, restrita à caixa
+        por Application Access Policy) e **qualquer falha levanta** — nada de sucesso cego.
+
+        Anexos vão um a um depois da mensagem: o Graph recusa requisição acima de ~4 MB, e
+        acima de 3 MB o anexo precisa de sessão de upload. Se um anexo falhar, o rascunho
+        incompleto é apagado antes de levantar — rascunho sem anexo seria enviado ao cliente
+        sem ninguém notar a falta.
+        """
+        corpo = {k: v for k, v in mensagem.items() if k != "attachments"}
+        anexos = mensagem.get("attachments") or []
+        base = f"{GRAPH}/users/{quote(caixa)}/messages"
+        msg = self._req_drive("POST", base, json=corpo,
+                              headers=self._hdr({"Content-Type": "application/json"}))
+        msg_id = msg.get("id")
+        if not msg_id:
+            raise GraphError(f"POST {base} não devolveu id: {str(msg)[:200]}")
+        try:
+            for a in anexos:
+                self._anexar(f"{base}/{msg_id}", a)
+        except Exception:
+            try:
+                self._req_drive("DELETE", f"{base}/{msg_id}", headers=self._hdr())
+            except Exception:
+                pass  # o erro que importa é o do anexo
+            raise
+        return {"id": msg_id, "webLink": msg.get("webLink", "")}
+
+    _LIMITE_ANEXO_SIMPLES = 3 * 1024 * 1024
+    _BLOCO_UPLOAD = 3 * 1024 * 1024
+
+    def _anexar(self, url_msg: str, anexo: dict) -> None:
+        conteudo = base64.b64decode(anexo["contentBytes"])
+        if len(conteudo) <= self._LIMITE_ANEXO_SIMPLES:
+            self._req_drive("POST", f"{url_msg}/attachments", json=anexo,
+                            headers=self._hdr({"Content-Type": "application/json"}))
+            return
+        sessao = self._req_drive(
+            "POST", f"{url_msg}/attachments/createUploadSession",
+            json={"AttachmentItem": {"attachmentType": "file", "name": anexo["name"],
+                                     "size": len(conteudo)}},
+            headers=self._hdr({"Content-Type": "application/json"}))
+        upload_url = sessao.get("uploadUrl")
+        if not upload_url:
+            raise GraphError(f"sessão de upload sem uploadUrl: {str(sessao)[:200]}")
+        total = len(conteudo)
+        for ini in range(0, total, self._BLOCO_UPLOAD):
+            fim = min(ini + self._BLOCO_UPLOAD, total) - 1
+            # a uploadUrl já é pré-autenticada: mandar o Bearer junto faz o Exchange recusar
+            self._req_drive("PUT", upload_url, content=conteudo[ini:fim + 1],
+                            headers={"Content-Type": "application/octet-stream",
+                                     "Content-Length": str(fim - ini + 1),
+                                     "Content-Range": f"bytes {ini}-{fim}/{total}"})
 
     def listas(self) -> list[dict]:
         url = f"{GRAPH}/sites/{self.site_id}/lists"

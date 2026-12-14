@@ -1045,3 +1045,31 @@ expirar (`_token_vivo`) e `_req_drive` trata 401 como retry, reescrevendo o `Aut
 
 ⚠️ Diagnóstico feito com **um** login por rodada (o 2FA sai da caixa de uma pessoa real) —
 script único `diag773.py`, descartável, na VPS.
+
+### Rascunho saiu do Power Automate e foi para o Graph app-only (incidente 2026-12-14)
+
+**Sintoma:** 3 tratativas de 14/12 (Ofícios 278, 269, 267) ganharam card, mas nenhum rascunho
+apareceu na caixa do Jurídico. **Causa:** a conexão Office 365 do fluxo do rascunho era um
+login delegado do juridico@ e foi revogada em **02/10/2026 14:54** (`AADSTS50173`,
+`TokensValidFrom`). O gatilho "When a HTTP request is received" responde **202 antes de
+agir**, então o bot logava "✓ rascunho criado" e seguia — **~29 rascunhos de 13/10 a 14/12
+nunca nasceram**, sem nenhum alerta. Reconectar não resolveu: a reautenticação entrou como
+`live.com#juridico@…` (conta pessoal MSA) e a criação de conexão nova falhou com
+"Test connection failed: Unauthorized" — causa na conta não identificada.
+
+**Fix:** `graph.GraphSharePoint.criar_rascunho(caixa, mensagem)` — POST
+`/users/{caixa}/messages` sem anexos, depois cada anexo (≤3 MB direto; acima, sessão de
+upload, cuja `uploadUrl` é pré-autenticada e **não** pode levar Bearer). Anexo falhou ⇒
+apaga o rascunho parcial e levanta. `rascunho.criar(cfg, clientes, msg)` escolhe o caminho
+por `RASCUNHO_VIA` (`graph` padrão; `powerautomate` só como retorno de emergência) e caixa
+`RASCUNHO_CAIXA`. Falha agora levanta dentro de `_tratar_apos_ciencia` ⇒ alerta crítico.
+**335 testes** (`test_rascunho_graph.py`).
+
+⚠️ **Exige permissão nova no app "SCM VISTORIAS"** (hoje só tem `Sites.*` — medido: 403
+`ErrorAccessDenied` em `/users/juridico@…/mailFolders/drafts`): `Mail.ReadWrite` de
+**aplicação**, restrita à caixa do juridico@ (RBAC for Applications do Exchange ou
+Application Access Policy). **Não deployar antes da permissão**: sem ela toda tratativa
+falharia depois da ciência, e o card (criado depois do rascunho) não nasceria.
+
+⚠️ Rascunhos de 13/10–14/12 não recuperados ainda. Os bytes de ofício+anexos estão em
+`state/dossies/<doc_id>/` e o texto do ofício em `tratadas.oficio_texto` na VPS.

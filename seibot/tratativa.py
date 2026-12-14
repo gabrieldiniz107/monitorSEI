@@ -287,12 +287,10 @@ def _tratar_apos_ciencia(sess, cfg, grupo: Grupo, intim: Intimacao,
     msg = rascunho.montar_mensagem_graph(emails, assunto, corpo, todos)
 
     if criar_rascunho:
-        if not cfg.powerautomate_rascunho_url:
-            raise RuntimeError("POWERAUTOMATE_RASCUNHO_URL não configurado no .env")
         if not emails:
             log("   ⚠️ cliente sem e-mails cadastrados — criando rascunho sem destinatário.")
-        rascunho.criar_rascunho(cfg.powerautomate_rascunho_url, msg)
-        log("   ✓ rascunho criado na caixa do Jurídico")
+        rascunho_id = rascunho.criar(cfg, clientes, msg)
+        log(f"   ✓ rascunho criado na caixa do Jurídico ({rascunho_id})")
 
     # Card no Kanban do Jurídico (ControleOficioJuridico) — ao final da tratativa. Best-effort:
     # falha aqui não é crítica (a ciência e o rascunho já foram concluídos acima).

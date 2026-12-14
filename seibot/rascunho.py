@@ -78,7 +78,10 @@ def montar_mensagem_graph(
 
 
 def criar_rascunho(url: str, mensagem: dict, timeout: int = 30) -> None:
-    """POST da mensagem ao fluxo do Power Automate (cria o rascunho no Jurídico)."""
+    """POST da mensagem ao fluxo do Power Automate (LEGADO — ver `criar`).
+
+    ⚠️ O gatilho HTTP do fluxo responde 202 antes de criar o e-mail: um 2xx aqui NÃO prova
+    que o rascunho nasceu. Só use com RASCUNHO_VIA=powerautomate, como retorno de emergência."""
     data = json.dumps(mensagem).encode("utf-8")
     req = urllib.request.Request(
         url, data=data, headers={"Content-Type": "application/json"}, method="POST")
@@ -86,3 +89,26 @@ def criar_rascunho(url: str, mensagem: dict, timeout: int = 30) -> None:
         if resp.status >= 300:
             corpo = resp.read().decode(errors="replace")
             raise RuntimeError(f"Webhook do rascunho retornou HTTP {resp.status}: {corpo}")
+
+
+def criar(cfg, clientes, mensagem: dict) -> str:
+    """Cria o rascunho pelo caminho configurado e devolve um identificador para o log.
+
+    Padrão (`RASCUNHO_VIA=graph`): Graph app-only direto na caixa `RASCUNHO_CAIXA`, com o
+    mesmo cliente do SharePoint (`clientes.graph`). Só devolve depois que o Exchange
+    confirmou o id da mensagem — falha levanta, e a tratativa a trata como falha
+    pós-ciência (alerta crítico), em vez de seguir dizendo "rascunho criado".
+    """
+    via = (getattr(cfg, "rascunho_via", "graph") or "graph").lower()
+    if via == "powerautomate":
+        if not cfg.powerautomate_rascunho_url:
+            raise RuntimeError("POWERAUTOMATE_RASCUNHO_URL não configurado no .env")
+        criar_rascunho(cfg.powerautomate_rascunho_url, mensagem)
+        return "via Power Automate — sem confirmação"
+    if via != "graph":
+        raise RuntimeError(f"RASCUNHO_VIA inválido: {via!r} (use 'graph' ou 'powerautomate')")
+    g = getattr(clientes, "graph", None) if clientes is not None else None
+    if g is None:
+        raise RuntimeError("rascunho via Graph exige o cliente do SharePoint (GRAPH_* no .env)")
+    caixa = getattr(cfg, "rascunho_caixa", "") or "juridico@scmengenharia.com.br"
+    return g.criar_rascunho(caixa, mensagem)["id"]
