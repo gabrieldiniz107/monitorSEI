@@ -1065,14 +1065,23 @@ por `RASCUNHO_VIA` (`graph` padrão; `powerautomate` só como retorno de emergê
 `RASCUNHO_CAIXA`. Falha agora levanta dentro de `_tratar_apos_ciencia` ⇒ alerta crítico.
 **335 testes** (`test_rascunho_graph.py`).
 
-⚠️ **Exige permissão nova no app "SCM VISTORIAS"** (hoje só tem `Sites.*` — medido: 403
-`ErrorAccessDenied` em `/users/juridico@…/mailFolders/drafts`): `Mail.ReadWrite` de
-**aplicação**, restrita à caixa do juridico@ (RBAC for Applications do Exchange ou
-Application Access Policy). **Não deployar antes da permissão**: sem ela toda tratativa
-falharia depois da ciência, e o card (criado depois do rascunho) não nasceria.
+✅ **Em produção desde 14/12/2026** (commit `874a182`). O app "SCM VISTORIAS" ganhou
+`Mail.ReadWrite` de **aplicação** (admin consent) — **sem** Application Access Policy, por
+decisão do usuário: o app enxerga TODAS as caixas do tenant; o código só escreve em
+`RASCUNHO_CAIXA`. O `GRAPH_CLIENT_SECRET` passou a ser credencial de e-mail da empresa
+inteira — tratar como tal. Validado criando/conferindo/apagando um rascunho com anexo de
+dentro do container de produção. O `.env` da VPS não define `RASCUNHO_VIA` (vale `graph`).
 
-⚠️ Rascunhos de 13/10–14/12 não recuperados ainda. Os bytes de ofício+anexos estão em
-`state/dossies/<doc_id>/` e o texto do ofício em `tratadas.oficio_texto` na VPS.
+⚠️ Pré-requisitos que derrubam a tratativa DEPOIS da ciência (alerta crítico, sem rascunho
+nem card): permissão `Mail.ReadWrite` do app e **crédito na OpenAI** (o resumo roda após a
+ciência — em 14/12 a conta zerou e o `429 insufficient credits` apareceu na recriação).
+Melhoria sugerida e não feita: testar a OpenAI antes de dar ciência.
+
+✅ Os 29 rascunhos perdidos (13/10–14/12) foram **recriados** em 14/12 por
+`recriar_rascunhos.py` (ver a seção seguinte). Diferenças para o original: resumo gerado de
+novo, destinatários = e-mails ATUAIS do cadastro, e a linha de prazo diz "prazo de
+resposta" (o tipo exato da resposta não era guardado). Os prazos de vários já venceram — a
+decisão de enviar ficou com o Jurídico.
 
 ### Planilha saía como CÓPIA do Despacho (correção 2026-12-14)
 
@@ -1095,3 +1104,12 @@ Os dossiês afetados foram corrigidos à mão com os `.xlsx` rebaixados. **345 t
 
 `recriar_rascunhos.py` (raiz) recriou os 29 rascunhos perdidos de 13/10–14/12 a partir dos
 dossiês; registro em `state/rascunhos_recriados.json` (idempotente).
+
+**Varredura das pastas do coletivo (14/12/2026, 231 pastas em CLIENTESEPARCEIROS → DOCUMENTOS →
+Ofícios Jurídicos Anatel, só leitura).** Publicadas pelo bot e com defeito: **Ofício 336
+(16370378)** — as 2 planilhas são cópias do Ofício 332 (mesmo bug); **Ofício 1028 (16491881)** —
+o `.pdf` do próprio ofício é HTML e não abre (causa NÃO investigada; o caminho do ofício é
+`eh_pdf ? cru : oficio_pdf`, então algo diferente aconteceu nessa publicação). Fora do padrão
+de nome do bot (provável upload manual): duplicatas em Ofício 437, 449, 593 e "OFÍCIO 809
+ANATEL", e um arquivo de 0 bytes no Ofício 795 (16237827). As demais 224 estavam íntegras.
+**Decisão do usuário: não corrigir o passado** — vale a correção daqui para frente.
